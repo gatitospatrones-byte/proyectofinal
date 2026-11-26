@@ -1,0 +1,540 @@
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Teachable Machine + Arduino</title>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+
+<style>
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 25px;
+  font-family: Arial, sans-serif;
+  background: #101827;
+  color: white;
+}
+
+.container {
+  max-width: 1100px;
+  margin: auto;
+}
+
+h1 {
+  text-align: center;
+  color: #38bdf8;
+}
+
+.subtitle {
+  text-align: center;
+  color: #b8c5d8;
+}
+
+.panel {
+  background: #1e293b;
+  padding: 22px;
+  border-radius: 14px;
+  margin-top: 20px;
+}
+
+button {
+  padding: 12px 20px;
+  margin: 5px;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: bold;
+  font-size: 14px;
+}
+
+.connect {
+  background: #2563eb;
+  color: white;
+}
+
+.camera {
+  background: #16a34a;
+  color: white;
+}
+
+.virtual {
+  background: #9333ea;
+  color: white;
+}
+
+.stop {
+  background: #dc2626;
+  color: white;
+}
+
+.status {
+  padding: 12px;
+  border-radius: 8px;
+  margin-top: 12px;
+  background: #334155;
+}
+
+.led-container {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 15px;
+  margin-top: 20px;
+}
+
+.led-card {
+  background: #334155;
+  border-radius: 12px;
+  padding: 18px;
+  text-align: center;
+}
+
+.led {
+  width: 45px;
+  height: 45px;
+  border-radius: 50%;
+  background: #475569;
+  margin: 10px auto;
+  border: 3px solid #64748b;
+  transition: 0.2s;
+}
+
+.led.active {
+  background: #22c55e;
+  box-shadow: 0 0 22px #22c55e;
+}
+
+.led.virtual-active {
+  background: #c084fc;
+  box-shadow: 0 0 22px #a855f7;
+}
+
+#webcam-container {
+  display: flex;
+  justify-content: center;
+  margin-top: 15px;
+}
+
+#webcam-container canvas {
+  max-width: 100%;
+  border-radius: 12px;
+}
+
+.progress {
+  width: 100%;
+  height: 13px;
+  background: #475569;
+  border-radius: 20px;
+  overflow: hidden;
+}
+
+#confidence-bar {
+  height: 100%;
+  width: 0%;
+  background: #38bdf8;
+  transition: 0.2s;
+}
+
+.servo {
+  font-size: 30px;
+  text-align: center;
+  margin: 15px;
+  color: #38bdf8;
+}
+
+.message {
+  text-align: center;
+  font-size: 18px;
+  padding: 12px;
+  color: #c084fc;
+}
+
+@media(max-width:600px) {
+  .led-container {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+</style>
+</head>
+
+<body>
+<div class="container">
+
+<h1>TEACHABLE MACHINE + ARDUINO</h1>
+<p class="subtitle">
+Sistema de reconocimiento de 6 clases, 6 LED y servomotor
+</p>
+
+<!-- CONEXIÓN -->
+<div class="panel">
+<h2>1. Conexión con Arduino</h2>
+
+<button class="connect" onclick="connectArduino()">
+Conectar con Arduino
+</button>
+
+<button class="virtual" onclick="activateVirtual()">
+Activar modo virtual
+</button>
+
+<button class="stop" onclick="disconnectArduino()">
+Desconectar
+</button>
+
+<div class="status" id="connection-status">
+Estado: Sin conectar
+</div>
+
+<div id="connection-type">
+Tipo de conexión: Ninguno
+</div>
+</div>
+
+<!-- MODELO -->
+<div class="panel">
+<h2>2. Reconocimiento de Teachable Machine</h2>
+
+<button class="camera" onclick="startCamera()">
+Iniciar cámara y modelo
+</button>
+
+<button class="stop" onclick="stopCamera()">
+Detener cámara
+</button>
+
+<div id="model-status" class="status">
+Modelo: No cargado
+</div>
+
+<div id="webcam-container"></div>
+
+<h3>Clase detectada:</h3>
+<div id="prediction" class="message">
+Esperando reconocimiento...
+</div>
+
+<p>Confianza de detección:</p>
+<div class="progress">
+<div id="confidence-bar"></div>
+</div>
+
+<p id="confidence-text">0%</p>
+</div>
+
+<!-- LED -->
+<div class="panel">
+<h2>3. Indicadores LED</h2>
+<p>Verde: Arduino físico | Morado: simulación virtual</p>
+
+<div class="led-container" id="led-container"></div>
+</div>
+
+<!-- SERVO -->
+<div class="panel">
+<h2>4. Control del servomotor</h2>
+
+<div class="servo">
+⚙️ Ángulo: <span id="servo-angle">0°</span>
+</div>
+
+<div id="servo-message" class="message">
+Servomotor en espera
+</div>
+</div>
+
+</div>
+
+<script>
+const MODEL_URL = "./model.json";
+const METADATA_URL = "./metadata.json";
+
+let model;
+let webcam;
+let running = false;
+let port = null;
+let writer = null;
+let mode = "none";
+
+let currentClass = -1;
+let candidateClass = -1;
+let stableCount = 0;
+
+const ANGLES = [20, 40, 60, 80, 100, 120];
+const LED_PINS = [2, 3, 4, 5, 6, 7];
+
+const CONFIDENCE_THRESHOLD = 0.75;
+const STABLE_PREDICTIONS = 3;
+
+const ledContainer = document.getElementById("led-container");
+
+for (let i = 0; i < 6; i++) {
+  ledContainer.innerHTML += `
+    <div class="led-card">
+      <h3 id="class-name-${i}">Clase ${i + 1}</h3>
+      <div class="led" id="led-${i}"></div>
+      <p>LED ${i + 1}</p>
+      <p>Servo: ${ANGLES[i]}°</p>
+    </div>
+  `;
+}
+
+function setStatus(message) {
+  document.getElementById("connection-status").textContent =
+    "Estado: " + message;
+}
+
+function setMode(value) {
+  mode = value;
+
+  document.getElementById("connection-type").textContent =
+    "Tipo de conexión: " +
+    (mode === "physical" ? "Arduino físico USB" :
+     mode === "virtual" ? "Arduino virtual (simulación)" :
+     "Ninguno");
+}
+
+async function connectArduino() {
+  if (!("serial" in navigator)) {
+    setStatus("Web Serial no compatible. Utiliza Chrome o Edge.");
+    return;
+  }
+
+  try {
+    // Solicita al usuario seleccionar el puerto USB.
+    port = await navigator.serial.requestPort();
+
+    await port.open({ baudRate: 9600 });
+
+    writer = port.writable.getWriter();
+
+    setMode("physical");
+    setStatus("Arduino físico conectado correctamente");
+
+    resetLEDs();
+
+  } catch (error) {
+    setStatus("No se pudo conectar: " + error.message);
+    setMode("none");
+  }
+}
+
+function activateVirtual() {
+  if (mode === "physical") {
+    setStatus("Desconecta primero el Arduino físico.");
+    return;
+  }
+
+  setMode("virtual");
+  setStatus("Modo virtual activado correctamente");
+  resetLEDs();
+}
+
+async function disconnectArduino() {
+  if (writer) {
+    try {
+      await writer.releaseLock();
+      writer = null;
+    } catch (error) {
+      console.error(error);
+    }
+  }
+
+  if (port) {
+    try {
+      await port.close();
+    } catch (error) {
+      console.error(error);
+    }
+  }
+
+  port = null;
+  setMode("none");
+  setStatus("Sin conectar");
+  resetLEDs();
+}
+
+async function sendArduino(index, angle) {
+  if (mode !== "physical" || !writer) return;
+
+  // Protocolo: número de LED y ángulo.
+  const command = `${index + 1},${angle}\n`;
+
+  try {
+    await writer.write(new TextEncoder().encode(command));
+  } catch (error) {
+    setStatus("Error de comunicación con Arduino");
+    console.error(error);
+  }
+}
+
+function resetLEDs() {
+  for (let i = 0; i < 6; i++) {
+    document.getElementById("led-" + i).className = "led";
+  }
+
+  currentClass = -1;
+  candidateClass = -1;
+  stableCount = 0;
+
+  document.getElementById("servo-angle").textContent = "0°";
+  document.getElementById("servo-message").textContent =
+    "Servomotor en espera";
+}
+
+async function startCamera() {
+  try {
+    if (running) return;
+
+    document.getElementById("model-status").textContent =
+      "Cargando modelo...";
+
+    model = await tmImage.load(MODEL_URL, METADATA_URL);
+
+    const labels = model.getClassLabels();
+
+    if (labels.length !== 6) {
+      throw new Error(
+        "El modelo debe contener exactamente 6 clases. Detectadas: " +
+        labels.length
+      );
+    }
+
+    labels.forEach((name, i) => {
+      document.getElementById("class-name-" + i).textContent = name;
+    });
+
+    webcam = new tmImage.Webcam(320, 240, true);
+    await webcam.setup();
+    await webcam.play();
+
+    document.getElementById("webcam-container").innerHTML = "";
+    document.getElementById("webcam-container").appendChild(webcam.canvas);
+
+    running = true;
+
+    document.getElementById("model-status").textContent =
+      "Modelo cargado correctamente. Cámara activa.";
+
+    window.requestAnimationFrame(loop);
+
+  } catch (error) {
+    document.getElementById("model-status").textContent =
+      "Error: " + error.message;
+    console.error(error);
+  }
+}
+
+async function loop() {
+  if (!running) return;
+
+  webcam.update();
+  await predict();
+
+  if (running) {
+    window.requestAnimationFrame(loop);
+  }
+}
+
+async function predict() {
+  const predictions = await model.predict(webcam.canvas);
+
+  let best = predictions.reduce((a, b) =>
+    a.probability > b.probability ? a : b
+  );
+
+  const index = predictions.indexOf(best);
+  const confidence = best.probability;
+
+  document.getElementById("confidence-bar").style.width =
+    (confidence * 100) + "%";
+
+  document.getElementById("confidence-text").textContent =
+    (confidence * 100).toFixed(1) + "%";
+
+  if (confidence < CONFIDENCE_THRESHOLD) {
+    candidateClass = -1;
+    stableCount = 0;
+    document.getElementById("prediction").textContent =
+      "No hay una clase suficientemente reconocida";
+    return;
+  }
+
+  document.getElementById("prediction").textContent =
+    best.className;
+
+  if (index === candidateClass) {
+    stableCount++;
+  } else {
+    candidateClass = index;
+    stableCount = 1;
+  }
+
+  if (stableCount >= STABLE_PREDICTIONS &&
+      currentClass !== index) {
+
+    currentClass = index;
+    activateClass(index);
+  }
+}
+
+function activateClass(index) {
+  const angle = ANGLES[index];
+
+  // Apaga los seis LED.
+  for (let i = 0; i < 6; i++) {
+    document.getElementById("led-" + i).className = "led";
+  }
+
+  // Enciende el LED correspondiente.
+  const led = document.getElementById("led-" + index);
+
+  if (mode === "physical") {
+    led.className = "led active";
+
+    document.getElementById("servo-message").textContent =
+      "Arduino físico: servo moviéndose a " + angle + "°";
+
+    sendArduino(index, angle);
+
+  } else if (mode === "virtual") {
+    led.className = "led virtual-active";
+
+    document.getElementById("servo-message").textContent =
+      "SIMULACIÓN VIRTUAL: servomotor moviéndose a " +
+      angle + "°";
+
+    setStatus("Simulación virtual activa");
+
+  } else {
+    document.getElementById("servo-message").textContent =
+      "Conecta Arduino o activa el modo virtual";
+    return;
+  }
+
+  document.getElementById("servo-angle").textContent =
+    angle + "°";
+}
+
+async function stopCamera() {
+  running = false;
+
+  if (webcam) {
+    webcam.stop();
+  }
+
+  document.getElementById("webcam-container").innerHTML = "";
+  document.getElementById("prediction").textContent =
+    "Cámara detenida";
+
+  document.getElementById("model-status").textContent =
+    "Modelo en espera";
+}
+</script>
+</body>
+</html>
